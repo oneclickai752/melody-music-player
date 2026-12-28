@@ -94,6 +94,10 @@ fun HomeScreen(nav: Nav) {
     val albums = remember(songs) { MusicRepository.albums(songs) }
     val artists = remember(songs) { MusicRepository.artists(songs).sortedByDescending { it.songs.size } }
     val recentSongs = remember(recentIds, songs) { recentIds.mapNotNull { MusicRepository.song(it) } }
+    val seenIds by LibraryStore.seen.collectAsStateWithLifecycle()
+    val newSongs = remember(songs, seenIds) {
+        if (seenIds.isEmpty()) emptyList() else songs.filter { it.id !in seenIds }.sortedByDescending { it.dateAdded }
+    }
     val recentlyAdded = remember(songs) { songs.sortedByDescending { it.dateAdded }.take(20) }
     val mixes = remember(songs, artists) { buildMixes(songs, artists) }
     var filter by rememberSaveable { mutableStateOf("All") }
@@ -103,10 +107,10 @@ fun HomeScreen(nav: Nav) {
     val tiles = remember(playlists, recentSongs, albums) {
         val list = mutableListOf<QuickTile>()
         list += QuickTile("Liked Songs", { LikedArt(it) }) { nav.liked() }
-        playlists.take(3).forEach { p -> list += QuickTile(p.name, { m -> PlaylistArt(p.songIds, p.name, m) }) { nav.playlist(p.id) } }
+        playlists.take(3).forEach { p -> list += QuickTile(p.name, { m -> PlaylistArt(p.songIds, p.name, m, playlistId = p.id) }) { nav.playlist(p.id) } }
         val recentAlbums = recentSongs.distinctBy { it.albumId }.mapNotNull { s -> albums.firstOrNull { it.id == s.albumId } }
         (recentAlbums + albums).distinctBy { it.id }.forEach { a ->
-            if (list.size < 8) list += QuickTile(a.title, { m -> ArtImage(a.artUri, m) }) { nav.album(a.id) }
+            if (list.size < 8) list += QuickTile(a.title, { m -> ArtImage(customCover("album:${a.id}", a.artUri), m) }) { nav.album(a.id) }
         }
         list
     }
@@ -170,6 +174,16 @@ fun HomeScreen(nav: Nav) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     row.forEach { t -> QuickTileView(t, Modifier.weight(1f)) }
                                     if (row.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                    if (newSongs.isNotEmpty()) {
+                        item { SectionTitle("New in your library", action = "Play all") { PlayerConnection.play(newSongs, 0, false, "PLAYLIST", "New songs") } }
+                        item {
+                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(newSongs.take(30), key = { "new" + it.id }) { s ->
+                                    SongCard(s) { PlayerConnection.play(newSongs, newSongs.indexOf(s), false, "PLAYLIST", "New songs") }
                                 }
                             }
                         }
@@ -285,8 +299,12 @@ private fun MixCard(m: Mix, onClick: () -> Unit) {
 
 @Composable
 fun SongCard(s: Song, onClick: () -> Unit) {
+    val seen by LibraryStore.seen.collectAsStateWithLifecycle()
     Column(Modifier.width(140.dp).clickable(onClick = onClick)) {
-        ArtImage(s.artUri, Modifier.size(140.dp), iconSize = 44.dp)
+        Box {
+            ArtImage(s.artUri, Modifier.size(140.dp), iconSize = 44.dp)
+            if (s.id !in seen && seen.isNotEmpty()) NewBadge(Modifier.align(Alignment.TopStart).padding(6.dp))
+        }
         Spacer(Modifier.height(8.dp))
         Text(s.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(s.artist, color = MColors.Secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -296,7 +314,7 @@ fun SongCard(s: Song, onClick: () -> Unit) {
 @Composable
 fun AlbumCard(a: Album, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Column(modifier.clickable(onClick = onClick)) {
-        ArtImage(a.artUri, Modifier.fillMaxWidth().aspectRatio(1f), iconSize = 44.dp)
+        ArtImage(customCover("album:${a.id}", a.artUri), Modifier.fillMaxWidth().aspectRatio(1f), iconSize = 44.dp)
         Spacer(Modifier.height(8.dp))
         Text(a.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text("Album • ${a.artist}", color = MColors.Secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -398,12 +416,12 @@ fun SearchScreen(nav: Nav) {
                     ResultRow(a.artUri, a.name, "Artist", circle = true) { focus.clearFocus(); nav.artist(a.name) }
                 }
                 if (filter == "All" || filter == "Albums") items(albumHits.take(if (filter == "All") 3 else 100), key = { "al" + it.id }) { a ->
-                    ResultRow(a.artUri, a.title, "Album • ${a.artist}") { focus.clearFocus(); nav.album(a.id) }
+                    ResultRow(customCover("album:${a.id}", a.artUri), a.title, "Album • ${a.artist}") { focus.clearFocus(); nav.album(a.id) }
                 }
                 if (filter == "All" || filter == "Playlists") items(playlistHits, key = { "pl" + it.id }) { p ->
                     Row(Modifier.fillMaxWidth().clickable { focus.clearFocus(); nav.playlist(p.id) }.padding(horizontal = 16.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        PlaylistArt(p.songIds, p.name, Modifier.size(50.dp))
+                        PlaylistArt(p.songIds, p.name, Modifier.size(50.dp), playlistId = p.id)
                         Column(Modifier.padding(start = 12.dp)) {
                             Text(p.name, color = Color.White, fontSize = 16.sp)
                             Text("Playlist", color = MColors.Secondary, fontSize = 14.sp)
@@ -577,8 +595,8 @@ private fun libSubtitle(item: LibItem) = when (item) {
 private fun LibArt(item: LibItem, modifier: Modifier, iconSize: androidx.compose.ui.unit.Dp) {
     when (item) {
         is LibItem.Liked -> LikedArt(modifier, iconSize)
-        is LibItem.Pl -> PlaylistArt(item.p.songIds, item.p.name, modifier, iconSize)
-        is LibItem.Al -> ArtImage(item.a.artUri, modifier, iconSize = iconSize)
+        is LibItem.Pl -> PlaylistArt(item.p.songIds, item.p.name, modifier, iconSize, item.p.id)
+        is LibItem.Al -> ArtImage(customCover("album:${item.a.id}", item.a.artUri), modifier, iconSize = iconSize)
         is LibItem.Ar -> ArtImage(item.a.artUri, modifier, CircleShape, iconSize)
     }
 }

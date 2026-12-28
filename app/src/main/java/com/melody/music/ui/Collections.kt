@@ -46,11 +46,12 @@ fun CollectionScreen(
     title: String,
     songs: List<Song>,
     sourceType: String,
-    artUri: Uri?,
+    artUriIn: Uri?,
     subtitle: @Composable () -> Unit = {},
     baseColor: Color? = null,
     art: (@Composable (Modifier) -> Unit)? = null,
     playlistId: Long? = null,
+    coverKey: String? = null,
     numbered: Boolean = false,
     showArtInRows: Boolean = true,
     artistStyle: Boolean = false,
@@ -59,6 +60,7 @@ fun CollectionScreen(
     footer: LazyListScope.() -> Unit = {},
 ) {
     val state by PlayerConnection.state.collectAsStateWithLifecycle()
+    val artUri = if (coverKey != null) customCover(coverKey, artUriIn) else artUriIn
     val artColor by rememberArtColor(artUri, baseColor ?: fallbackColor(title))
     val color = baseColor ?: artColor
     val listState = rememberLazyListState()
@@ -150,11 +152,20 @@ private fun SubtitleText(text: String, onClick: (() -> Unit)? = null) {
 fun AlbumScreen(nav: Nav, id: Long) {
     val songs by MusicRepository.songs.collectAsStateWithLifecycle()
     val album = remember(songs, id) { MusicRepository.albums(songs).firstOrNull { it.id == id } } ?: return MissingScreen(nav)
+    val covers by LibraryStore.covers.collectAsStateWithLifecycle()
+    val pickCover = rememberCoverPicker("album:$id")
     CollectionScreen(
         nav, album.title, album.songs, "ALBUM", album.artUri,
+        coverKey = "album:$id",
+        actions = {
+            IconButton(onClick = pickCover) { Icon(Icons.Rounded.AddPhotoAlternate, "Change cover", tint = MColors.Secondary) }
+            if (covers.containsKey("album:$id")) IconButton(onClick = { LibraryStore.removeCover("album:$id") }) {
+                Icon(Icons.Rounded.RestartAlt, "Reset cover", tint = MColors.Secondary)
+            }
+        },
         subtitle = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ArtImage(album.artUri, Modifier.size(22.dp), CircleShape, 12.dp)
+                ArtImage(customCover("album:$id", album.artUri), Modifier.size(22.dp), CircleShape, 12.dp)
                 Spacer(Modifier.width(8.dp))
                 SubtitleText(album.artist) { if (album.artist != "Various artists") nav.artist(album.artist) }
             }
@@ -200,10 +211,15 @@ fun PlaylistScreen(nav: Nav, id: Long) {
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val covers by LibraryStore.covers.collectAsStateWithLifecycle()
+    val pickCover = rememberCoverPicker("playlist:$id")
 
     CollectionScreen(
         nav, playlist.name, songs, "PLAYLIST", songs.firstOrNull()?.artUri,
-        art = { m -> PlaylistArt(playlist.songIds, playlist.name, m, 80.dp) },
+        coverKey = "playlist:$id",
+        art = { m -> Box(m.clickable(onClick = pickCover)) { PlaylistArt(playlist.songIds, playlist.name, Modifier.fillMaxSize(), 80.dp, playlist.id)
+            Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.AddPhotoAlternate, "Change cover", tint = Color.White, modifier = Modifier.size(20.dp)) } } },
         subtitle = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(22.dp).clip(CircleShape).background(MColors.Green), contentAlignment = Alignment.Center) {
@@ -218,6 +234,8 @@ fun PlaylistScreen(nav: Nav, id: Long) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Playlist options", tint = MColors.Secondary) }
                 DropdownMenu(menu, { menu = false }, containerColor = MColors.Elevated) {
+                    DropdownMenuItem({ Text("Change cover") }, { menu = false; pickCover() }, leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, null) })
+                    if (covers.containsKey("playlist:$id")) DropdownMenuItem({ Text("Reset cover") }, { menu = false; LibraryStore.removeCover("playlist:$id") }, leadingIcon = { Icon(Icons.Rounded.RestartAlt, null) })
                     DropdownMenuItem({ Text("Rename") }, { menu = false; rename = true }, leadingIcon = { Icon(Icons.Rounded.Edit, null) })
                     DropdownMenuItem({ Text("Delete playlist") }, { menu = false; delete = true }, leadingIcon = { Icon(Icons.Rounded.Delete, null) })
                 }

@@ -52,6 +52,7 @@ import com.melody.music.data.Song
 import com.melody.music.playback.PlayerConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 // ---------------------------------------------------------------- Theme
@@ -151,6 +152,38 @@ fun rememberArtColor(uri: Uri?, fallback: Color): State<Color> {
 
 fun Color.darken(f: Float) = Color(red * f, green * f, blue * f, alpha)
 
+/** Custom cover (if user picked one) else the default artwork. */
+@Composable
+fun customCover(key: String, default: Uri?): Uri? {
+    val covers by LibraryStore.covers.collectAsStateWithLifecycle()
+    return covers[key]?.let { Uri.fromFile(File(it)) } ?: default
+}
+
+/** Returns a function that opens the system photo picker and saves the chosen image as the cover for [key]. */
+@Composable
+fun rememberCoverPicker(key: String): () -> Unit {
+    val context = LocalContext.current
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) toast(context, if (LibraryStore.setCover(key, uri)) "Cover updated" else "Couldn't use that image")
+    }
+    return {
+        launcher.launch(
+            androidx.activity.result.PickVisualMediaRequest(
+                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+            )
+        )
+    }
+}
+
+@Composable
+fun NewBadge(modifier: Modifier = Modifier) {
+    Box(modifier.clip(RoundedCornerShape(3.dp)).background(MColors.Green).padding(horizontal = 5.dp, vertical = 1.dp)) {
+        Text("NEW", color = Color.Black, fontSize = 9.sp, fontWeight = FontWeight.Black)
+    }
+}
+
 fun toast(context: android.content.Context, msg: String) =
     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
@@ -209,6 +242,8 @@ fun SongRow(
 ) {
     val state by PlayerConnection.state.collectAsStateWithLifecycle()
     val liked by LibraryStore.liked.collectAsStateWithLifecycle()
+    val seen by LibraryStore.seen.collectAsStateWithLifecycle()
+    val isNew = song.id !in seen && seen.isNotEmpty()
     val isCurrent = state.current?.id == song.id
     Row(
         modifier
@@ -230,6 +265,10 @@ fun SongRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isNew) {
+                    NewBadge()
+                    Spacer(Modifier.width(6.dp))
+                }
                 if (song.id in liked) {
                     Icon(Icons.Rounded.Favorite, null, tint = MColors.Green, modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(4.dp))
@@ -400,7 +439,7 @@ fun SheetsHost(nav: Nav, closePlayer: () -> Unit) {
                         }.padding(horizontal = 20.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PlaylistArt(p.songIds, p.name, Modifier.size(52.dp))
+                        PlaylistArt(p.songIds, p.name, Modifier.size(52.dp), playlistId = p.id)
                         Column(Modifier.padding(start = 12.dp)) {
                             Text(p.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(songCount(p.songIds.size), color = MColors.Secondary, fontSize = 13.sp)
@@ -430,9 +469,10 @@ fun SheetsHost(nav: Nav, closePlayer: () -> Unit) {
 }
 
 @Composable
-fun PlaylistArt(songIds: List<Long>, name: String, modifier: Modifier = Modifier, iconSize: Dp = 24.dp) {
+fun PlaylistArt(songIds: List<Long>, name: String, modifier: Modifier = Modifier, iconSize: Dp = 24.dp, playlistId: Long? = null) {
     val first = songIds.firstNotNullOfOrNull { com.melody.music.data.MusicRepository.song(it) }
-    ArtImage(first?.artUri, modifier, iconSize = iconSize, placeholderKey = if (first == null) name else "")
+    val custom = playlistId?.let { customCover("playlist:$it", null) }
+    ArtImage(custom ?: first?.artUri, modifier, iconSize = iconSize, placeholderKey = if (first == null && custom == null) name else "")
 }
 
 @Composable

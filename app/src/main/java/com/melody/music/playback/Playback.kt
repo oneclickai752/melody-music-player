@@ -179,7 +179,7 @@ object PlayerConnection {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            mediaItem?.mediaId?.toLongOrNull()?.let { LibraryStore.addRecent(it) }
+            mediaItem?.mediaId?.toLongOrNull()?.let { LibraryStore.addRecent(it); LibraryStore.markSeen(it) }
             if ((reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) &&
                 SleepTimer.consumeEndOfTrack()

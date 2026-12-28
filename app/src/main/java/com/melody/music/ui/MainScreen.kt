@@ -91,6 +91,7 @@ fun MelodyRoot() {
     }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(perms) }
     LaunchedEffect(granted) { if (granted) MusicRepository.scan(context) }
+    if (granted) AutoRescan()
 
     if (!granted) PermissionScreen { launcher.launch(perms) }
     else MainScreen()
@@ -281,4 +282,33 @@ private fun MiniPlayer(state: PlaybackState, onClick: () -> Unit) {
         }
     }
     Spacer(Modifier.height(4.dp))
+}
+
+/** Re-scans when the app comes back to the foreground and whenever Android's media index changes (new downloads). */
+@Composable
+private fun AutoRescan() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        var job: kotlinx.coroutines.Job? = null
+        fun schedule(delayMs: Long) {
+            job?.cancel()
+            job = scope.launch { delay(delayMs); MusicRepository.scan(context) }
+        }
+        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = schedule(1500)
+        }
+        context.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
+        val lifecycle = owner.lifecycle
+        val l = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) schedule(300)
+        }
+        lifecycle.addObserver(l)
+        onDispose {
+            job?.cancel()
+            context.contentResolver.unregisterContentObserver(observer)
+            lifecycle.removeObserver(l)
+        }
+    }
 }

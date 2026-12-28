@@ -3,7 +3,10 @@ package com.melody.music.data
 import android.content.ContentUris
 import android.content.Context
 import android.content.SharedPreferences
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Environment
+import java.io.File
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,10 +66,33 @@ object MusicRepository {
     fun song(id: Long): Song? = byId[id]
 
     suspend fun scan(context: Context) {
+        withContext(Dispatchers.IO) { indexNewFiles(context) }
         val list = withContext(Dispatchers.IO) { query(context) }
         byId = list.associateBy { it.id }
+        LibraryStore.syncSeen(list.map { it.id }.toSet())
         _songs.value = list
         _scanned.value = true
+    }
+
+    private val audioExt = setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "amr", "mka")
+
+    /** Asks Android to index audio files in Music/Download that the system hasn't picked up yet. */
+    private fun indexNewFiles(context: Context) {
+        try {
+            val found = ArrayList<String>()
+            fun walk(dir: File, depth: Int) {
+                if (depth > 4 || found.size > 3000) return
+                dir.listFiles()?.forEach { f ->
+                    if (f.isDirectory) { if (!f.name.startsWith(".")) walk(f, depth + 1) }
+                    else if (f.extension.lowercase() in audioExt) found += f.absolutePath
+                }
+            }
+            listOf(Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_DOWNLOADS).forEach {
+                walk(Environment.getExternalStoragePublicDirectory(it), 0)
+            }
+            if (found.isNotEmpty()) MediaScannerConnection.scanFile(context, found.toTypedArray(), null, null)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun query(context: Context): List<Song> {
@@ -82,7 +108,7 @@ object MusicRepository {
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.DISPLAY_NAME,
         )
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 5000"
+        val selection = "${MediaStore.Audio.Media.DURATION} >= 20000 AND ${MediaStore.Audio.Media.IS_RINGTONE} = 0 AND ${MediaStore.Audio.Media.IS_ALARM} = 0 AND ${MediaStore.Audio.Media.IS_NOTIFICATION} = 0"
         try {
             context.contentResolver.query(
                 collection, projection, selection, null,
@@ -149,8 +175,64 @@ object LibraryStore {
     private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
 
+    private lateinit var appContext: Context
+
+    private val _seen = MutableStateFlow<Set<Long>>(emptySet())
+    /** Songs the user has already played (or that existed when Melody first scanned). Anything else is "NEW". */
+    val seen: StateFlow<Set<Long>> = _seen.asStateFlow()
+
+    private val _covers = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** Custom cover images: key ("album:ID" / "playlist:ID") -> absolute file path. */
+    val covers: StateFlow<Map<String, String>> = _covers.asStateFlow()
+
+    fun syncSeen(allIds: Set<Long>) {
+        if (allIds.isEmpty()) return
+        if (!prefs.getBoolean("seen_init", false)) {
+            _seen.value = allIds
+            writeIds("seen", allIds.toList())
+            prefs.edit().putBoolean("seen_init", true).apply()
+        }
+    }
+
+    fun markSeen(id: Long) {
+        if (id in _seen.value) return
+        val now = _seen.value + id
+        _seen.value = now
+        writeIds("seen", now.toList())
+    }
+
+    private fun saveCovers(map: Map<String, String>) {
+        _covers.value = map
+        val o = JSONObject()
+        map.forEach { (k, v) -> o.put(k, v) }
+        prefs.edit().putString("covers", o.toString()).apply()
+    }
+
+    fun setCover(key: String, source: Uri): Boolean = try {
+        val dir = File(appContext.filesDir, "covers").apply { mkdirs() }
+        val out = File(dir, key.replace(':', '_') + "_" + System.currentTimeMillis() + ".img")
+        appContext.contentResolver.openInputStream(source)?.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+        _covers.value[key]?.let { File(it).delete() }
+        saveCovers(_covers.value + (key to out.absolutePath))
+        true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun removeCover(key: String) {
+        _covers.value[key]?.let { File(it).delete() }
+        saveCovers(_covers.value - key)
+    }
+
     fun init(context: Context) {
+        appContext = context.applicationContext
         prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+        _seen.value = readIds("seen").toSet()
+        try {
+            val o = JSONObject(prefs.getString("covers", "{}"))
+            _covers.value = o.keys().asSequence().associateWith { o.getString(it) }.filterValues { File(it).exists() }
+        } catch (_: Exception) {
+        }
         _liked.value = readIds("liked")
         _recent.value = readIds("recent")
         _playlists.value = readPlaylists()

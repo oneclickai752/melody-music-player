@@ -101,8 +101,17 @@ fun HomeScreen(nav: Nav) {
     val recentlyAdded = remember(songs) { songs.sortedByDescending { it.dateAdded }.take(20) }
     val mixes = remember(songs, artists) { buildMixes(songs, artists) }
     var filter by rememberSaveable { mutableStateOf("All") }
+    var sortMode by rememberSaveable { mutableStateOf("Newest") }
+    var menuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sortedSongs = remember(songs, sortMode) {
+        when (sortMode) {
+            "Newest" -> songs.sortedByDescending { it.dateAdded }
+            "Artist" -> songs.sortedWith(compareBy({ it.artist.lowercase() }, { it.title.lowercase() }))
+            else -> songs.sortedBy { it.title.lowercase() }
+        }
+    }
 
     val tiles = remember(playlists, recentSongs, albums) {
         val list = mutableListOf<QuickTile>()
@@ -125,11 +134,18 @@ fun HomeScreen(nav: Nav) {
                 Column(Modifier.statusBarsPadding().padding(top = 12.dp)) {
                     Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(greeting(), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { nav.discover() }) { Icon(Icons.Rounded.CloudDownload, "Free music", tint = Color.White) }
                         IconButton(onClick = { nav.recent() }) { Icon(Icons.Rounded.History, "Recently played", tint = Color.White) }
-                        IconButton(onClick = { nav.equalizer() }) { Icon(Icons.Rounded.Equalizer, "Equalizer", tint = Color.White) }
-                        IconButton(onClick = {
-                            scope.launch { MusicRepository.scan(context); toast(context, "Library refreshed") }
-                        }) { Icon(Icons.Rounded.Refresh, "Rescan", tint = Color.White) }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Rounded.MoreVert, "More", tint = Color.White) }
+                            DropdownMenu(menuOpen, { menuOpen = false }, containerColor = MColors.Elevated) {
+                                DropdownMenuItem({ Text("Equalizer") }, { menuOpen = false; nav.equalizer() }, leadingIcon = { Icon(Icons.Rounded.Equalizer, null) })
+                                DropdownMenuItem({ Text("Rescan library") }, {
+                                    menuOpen = false
+                                    scope.launch { MusicRepository.scan(context); toast(context, "Library refreshed") }
+                                }, leadingIcon = { Icon(Icons.Rounded.Refresh, null) })
+                            }
+                        }
                     }
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("All", "Songs", "Albums", "Artists").forEach { f -> Chip(f, filter == f) { filter = f } }
@@ -137,18 +153,27 @@ fun HomeScreen(nav: Nav) {
                 }
             }
 
-            if (scanned && songs.isEmpty()) {
+            if (!scanned && songs.isEmpty()) {
+                item { Box(Modifier.fillMaxWidth().padding(64.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = MColors.Green) } }
+            } else if (scanned && songs.isEmpty()) {
                 item { EmptyLibrary { scope.launch { MusicRepository.scan(context) } } }
             } else when (filter) {
                 "Songs" -> {
                     item {
-                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(songCount(songs.size), color = MColors.Secondary, modifier = Modifier.weight(1f))
-                            ShufflePill { PlayerConnection.play(songs, -1, true, "LIBRARY", "All songs") }
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.SwapVert, null, tint = MColors.Secondary, modifier = Modifier.size(20.dp))
+                            listOf("Newest", "A–Z", "Artist").forEach { m -> Chip(m, sortMode == m) { sortMode = m } }
                         }
                     }
-                    items(songs.size, key = { songs[it].id }) { i ->
-                        SongRow(songs[i], { PlayerConnection.play(songs, i, false, "LIBRARY", "All songs") })
+                    item {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(songCount(songs.size), color = MColors.Secondary, modifier = Modifier.weight(1f))
+                            ShufflePill { PlayerConnection.play(sortedSongs, -1, true, "LIBRARY", "All songs") }
+                        }
+                    }
+                    items(sortedSongs.size, key = { sortedSongs[it].id }) { i ->
+                        SongRow(sortedSongs[i], { PlayerConnection.play(sortedSongs, i, false, "LIBRARY", "All songs") })
                     }
                 }
                 "Albums" -> {
@@ -348,6 +373,7 @@ fun SearchScreen(nav: Nav) {
 
     val categories = remember(songs, albums, artists) {
         val base = listOf(
+            Category("Free music", Color(0xFF0D73EC), null) { nav.discover() },
             Category("Liked Songs", Color(0xFF8D67AB), null) { nav.liked() },
             Category("Recently added", Color(0xFF148A08), songs.maxByOrNull { it.dateAdded }?.artUri) { nav.recentlyAdded() },
             Category("All songs", Color(0xFFE8115B), songs.firstOrNull()?.artUri) { nav.allSongs() },
@@ -410,6 +436,15 @@ fun SearchScreen(nav: Nav) {
                         Text("Couldn't find \"$query\"", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(8.dp))
                         Text("Try searching again using a different spelling or keyword.", color = MColors.Secondary, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(20.dp))
+                        Button(
+                            onClick = { focus.clearFocus(); nav.discover(query.trim()) },
+                            colors = ButtonDefaults.buttonColors(containerColor = MColors.Green, contentColor = Color.Black)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Search free music online", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 if (filter == "All" || filter == "Artists") items(artistHits.take(if (filter == "All") 3 else 100), key = { "ar" + it.name }) { a ->

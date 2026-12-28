@@ -51,6 +51,7 @@ import com.melody.music.data.LibraryStore
 import com.melody.music.data.Song
 import com.melody.music.playback.PlayerConnection
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -345,6 +346,7 @@ object Sheets {
     var options by mutableStateOf<SongOptions?>(null)
     var addToPlaylist by mutableStateOf<Song?>(null)
     var createPlaylist by mutableStateOf(false)
+    var confirmDelete by mutableStateOf<Song?>(null)
     /** Song to add after the new playlist is created. */
     var pendingSong: Song? = null
 }
@@ -354,6 +356,54 @@ fun SheetsHost(nav: Nav, closePlayer: () -> Unit) {
     val context = LocalContext.current
     val liked by LibraryStore.liked.collectAsStateWithLifecycle()
     val playlists by LibraryStore.playlists.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var deleting by remember { mutableStateOf<Song?>(null) }
+
+    fun finishDelete(s: Song) {
+        PlayerConnection.removeSongById(s.id)
+        toast(context, "Deleted \"${s.title}\"")
+        scope.launch { com.melody.music.data.MusicRepository.scan(context) }
+    }
+    val deleteLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        val s = deleting; deleting = null
+        if (s != null && res.resultCode == android.app.Activity.RESULT_OK) {
+            if (android.os.Build.VERSION.SDK_INT >= 30) finishDelete(s)
+            else try { context.contentResolver.delete(s.uri, null, null); finishDelete(s) } catch (_: Exception) { toast(context, "Couldn't delete") }
+        }
+    }
+    fun startDelete(s: Song) {
+        deleting = s
+        val cr = context.contentResolver
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(
+                    android.provider.MediaStore.createDeleteRequest(cr, listOf(s.uri)).intentSender).build())
+            } else {
+                cr.delete(s.uri, null, null); deleting = null; finishDelete(s)
+            }
+        } catch (e: Exception) {
+            if (android.os.Build.VERSION.SDK_INT >= 29 && e is android.app.RecoverableSecurityException) {
+                deleteLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(e.userAction.actionIntent.intentSender).build())
+            } else { deleting = null; toast(context, "Couldn't delete this song") }
+        }
+    }
+
+    Sheets.confirmDelete?.let { s ->
+        AlertDialog(
+            onDismissRequest = { Sheets.confirmDelete = null },
+            containerColor = MColors.Elevated,
+            title = { Text("Delete song?") },
+            text = { Text("\"${s.title}\" will be permanently deleted from your phone.") },
+            confirmButton = {
+                TextButton(onClick = { Sheets.confirmDelete = null; startDelete(s) }) {
+                    Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = { TextButton(onClick = { Sheets.confirmDelete = null }) { Text("Cancel", color = Color.White) } }
+        )
+    }
 
     Sheets.options?.let { opt ->
         val song = opt.song
@@ -396,6 +446,11 @@ fun SheetsHost(nav: Nav, closePlayer: () -> Unit) {
             }
             SheetItem(Icons.Rounded.Person, "Go to artist") {
                 Sheets.options = null; closePlayer(); nav.artist(song.artist)
+            }
+            if (song.uri.scheme == "content") {
+                SheetItem(Icons.Rounded.DeleteOutline, "Delete from device", tint = Color(0xFFFF6B6B)) {
+                    Sheets.options = null; Sheets.confirmDelete = song
+                }
             }
             Spacer(Modifier.height(24.dp))
         }

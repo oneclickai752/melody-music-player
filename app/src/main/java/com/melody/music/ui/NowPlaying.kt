@@ -88,6 +88,9 @@ fun NowPlayingScreen(nav: Nav, onClose: () -> Unit) {
     val duration = if (state.duration > 0) state.duration else song.duration
     var dragY by remember { mutableFloatStateOf(0f) }
     var artDragX by remember { mutableFloatStateOf(0f) }
+    val artScale by androidx.compose.animation.core.animateFloatAsState(
+        if (state.isPlaying) 1f else 0.86f, androidx.compose.animation.core.tween(350), label = "artScale"
+    )
 
     Box(
         Modifier
@@ -126,7 +129,7 @@ fun NowPlayingScreen(nav: Nav, onClose: () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .graphicsLayer { translationX = artDragX; alpha = 1f - (abs(artDragX) / 900f).coerceIn(0f, 0.5f) }
+                    .graphicsLayer { translationX = artDragX; scaleX = artScale; scaleY = artScale; alpha = 1f - (abs(artDragX) / 900f).coerceIn(0f, 0.5f) }
                     .shadow(20.dp, RoundedCornerShape(8.dp))
                     .pointerInput(Unit) {
                         detectHorizontalDragGestures(

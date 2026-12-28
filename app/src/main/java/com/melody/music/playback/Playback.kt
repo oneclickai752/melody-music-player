@@ -258,6 +258,10 @@ object PlayerConnection {
     fun previous() = withController { it.seekToPrevious() }
     fun seekTo(ms: Long) = withController { it.seekTo(ms) }
     fun skipTo(index: Int) = withController { it.seekTo(index, 0L); it.play() }
+    fun removeSongById(id: Long) = withController { c ->
+        for (i in c.mediaItemCount - 1 downTo 0) if (c.getMediaItemAt(i).mediaId == id.toString()) c.removeMediaItem(i)
+    }
+
     fun removeAt(index: Int) = withController { it.removeMediaItem(index) }
     fun toggleShuffle() = withController { it.shuffleModeEnabled = !it.shuffleModeEnabled }
     fun cycleRepeat() = withController {

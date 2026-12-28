@@ -48,7 +48,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
+import androidx.navigation.NavType
 import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
 import androidx.navigation.compose.rememberNavController
 import com.melody.music.data.LibraryStore
 import com.melody.music.data.MusicRepository
@@ -68,6 +70,8 @@ class Nav(val controller: NavHostController) {
     fun albums() = controller.navigate("albums")
     fun artists() = controller.navigate("artists")
     fun equalizer() = controller.navigate("equalizer")
+    fun discover(q: String = "") = controller.navigate("discover?q=${Uri.encode(q)}")
+    fun onlineItem(id: String) = controller.navigate("online/${Uri.encode(id)}")
     fun back() = controller.popBackStack()
 }
 
@@ -87,6 +91,7 @@ fun MelodyRoot() {
     }
     val perms = remember {
         if (Build.VERSION.SDK_INT >= 33) arrayOf(audioPermission, Manifest.permission.POST_NOTIFICATIONS)
+        else if (Build.VERSION.SDK_INT <= 28) arrayOf(audioPermission, Manifest.permission.WRITE_EXTERNAL_STORAGE)
         else arrayOf(audioPermission)
     }
     LaunchedEffect(Unit) { if (!granted) launcher.launch(perms) }
@@ -158,6 +163,10 @@ private fun MainScreen() {
                 composable("albums") { AlbumsGridScreen(nav) }
                 composable("artists") { ArtistsGridScreen(nav) }
                 composable("equalizer") { EqualizerScreen(nav) }
+                composable("discover?q={q}", arguments = listOf(navArgument("q") { type = NavType.StringType; defaultValue = "" })) {
+                    DiscoverScreen(nav, Uri.decode(it.arguments?.getString("q") ?: ""))
+                }
+                composable("online/{id}") { OnlineItemScreen(nav, Uri.decode(it.arguments?.getString("id") ?: "")) }
             }
         }
 

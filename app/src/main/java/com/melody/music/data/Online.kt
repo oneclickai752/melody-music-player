@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
@@ -49,10 +50,12 @@ object ArchiveApi {
         }
     }
 
-    suspend fun search(query: String): List<OnlineItem> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String, openOnly: Boolean = true): List<OnlineItem> = withContext(Dispatchers.IO) {
         val q = query.trim().replace("\"", " ")
-        val lucene = "($q) AND mediatype:audio AND (collection:netlabels OR collection:audio_music OR collection:opensource_audio) " +
-                "AND (licenseurl:*creativecommons* OR licenseurl:*publicdomain*)"
+        val lucene = if (openOnly)
+            "($q) AND mediatype:audio AND (collection:netlabels OR collection:audio_music OR collection:opensource_audio) " +
+                    "AND (licenseurl:*creativecommons* OR licenseurl:*publicdomain*)"
+        else "($q) AND mediatype:audio"
         val url = "https://archive.org/advancedsearch.php?q=" + URLEncoder.encode(lucene, "UTF-8") +
                 "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&sort%5B%5D=downloads+desc&rows=40&output=json"
         val docs = JSONObject(get(url)).getJSONObject("response").getJSONArray("docs")
@@ -108,15 +111,27 @@ object ArchiveApi {
     }
 }
 
+data class DlState(val id: Long, val status: Int, val soFar: Long, val total: Long) {
+    val done get() = status == DownloadManager.STATUS_SUCCESSFUL
+    val failed get() = status == DownloadManager.STATUS_FAILED
+    val active get() = !done && !failed
+    /** 0..100, or -1 if the size is not known yet. */
+    val percent get() = if (done) 100 else if (total > 0) ((soFar * 100) / total).toInt().coerceIn(0, 99) else -1
+}
+
 object Downloader {
-    private val _queued = MutableStateFlow<Set<String>>(emptySet())
-    val queued: StateFlow<Set<String>> = _queued.asStateFlow()
+    private val _states = MutableStateFlow<Map<String, DlState>>(emptyMap())
+    val states: StateFlow<Map<String, DlState>> = _states.asStateFlow()
+    private val scope = kotlinx.coroutines.MainScope()
+    private var poller: kotlinx.coroutines.Job? = null
 
     private fun safe(s: String) = s.replace(Regex("[\\\\/:*?\"<>|]"), " ").replace(Regex("\\s+"), " ").trim().take(80)
 
     fun enqueue(context: Context, t: OnlineTrack) {
-        if (t.url in _queued.value) return
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val cur = _states.value[t.url]
+        if (cur != null && !cur.failed) return
+        val app = context.applicationContext
+        val dm = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val name = safe(if (t.artist != "Unknown artist") "${t.artist} - ${t.title}" else t.title)
         val req = DownloadManager.Request(Uri.parse(t.url))
             .setTitle(t.title)
@@ -125,7 +140,41 @@ object Downloader {
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setAllowedOverMetered(true)
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_MUSIC, "Melody/$name.mp3")
-        dm.enqueue(req)
-        _queued.value = _queued.value + t.url
+        val id = dm.enqueue(req)
+        _states.value = _states.value + (t.url to DlState(id, DownloadManager.STATUS_PENDING, 0, t.sizeBytes))
+        startPolling(app)
+    }
+
+    private fun startPolling(context: Context) {
+        if (poller?.isActive == true) return
+        poller = scope.launch {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            while (_states.value.values.any { it.active }) {
+                val snapshot = _states.value
+                val byId = snapshot.entries.filter { it.value.active }.associate { it.value.id to it.key }
+                val updated = HashMap(snapshot)
+                try {
+                    dm.query(DownloadManager.Query().setFilterById(*byId.keys.toLongArray()))?.use { c ->
+                        val idCol = c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+                        val stCol = c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                        val soCol = c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                        val toCol = c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                        val seen = HashSet<Long>()
+                        while (c.moveToNext()) {
+                            val id = c.getLong(idCol); seen += id
+                            val key = byId[id] ?: continue
+                            val old = snapshot[key]!!
+                            val total = c.getLong(toCol).takeIf { it > 0 } ?: old.total
+                            updated[key] = DlState(id, c.getInt(stCol), c.getLong(soCol), total)
+                        }
+                        // download removed by the user from the system UI
+                        byId.filterKeys { it !in seen }.values.forEach { updated[it] = snapshot[it]!!.copy(status = DownloadManager.STATUS_FAILED) }
+                    }
+                } catch (_: Throwable) {
+                }
+                _states.value = updated
+                kotlinx.coroutines.delay(600)
+            }
+        }
     }
 }

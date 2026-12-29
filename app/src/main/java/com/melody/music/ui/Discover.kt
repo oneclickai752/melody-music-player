@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.melody.music.data.ArchiveApi
+import com.melody.music.data.DlState
 import com.melody.music.data.Downloader
 import com.melody.music.data.OnlineItem
 import com.melody.music.data.OnlineTrack
@@ -46,7 +47,7 @@ import kotlinx.coroutines.launch
 private val genres = listOf(
     "Jazz" to Color(0xFF8D67AB), "Rock" to Color(0xFFE8115B), "Electronic" to Color(0xFF1E3264),
     "Classical" to Color(0xFFBA5D07), "Ambient" to Color(0xFF477D95), "Folk" to Color(0xFF148A08),
-    "Hip hop" to Color(0xFFAF2896), "Piano" to Color(0xFF509BF5), "Lo-fi" to Color(0xFF7358FF),
+    "Myanmar" to Color(0xFFE91429), "Burmese" to Color(0xFF148A08), "Hip hop" to Color(0xFFAF2896), "Piano" to Color(0xFF509BF5), "Lo-fi" to Color(0xFF7358FF),
     "Blues" to Color(0xFF056952), "Metal" to Color(0xFF8C1932), "Acoustic" to Color(0xFFDC148C),
 )
 
@@ -56,6 +57,7 @@ fun DiscoverScreen(nav: Nav, initialQuery: String) {
     var results by remember { mutableStateOf<List<OnlineItem>?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var openOnly by rememberSaveable { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
 
@@ -64,7 +66,7 @@ fun DiscoverScreen(nav: Nav, initialQuery: String) {
         focus.clearFocus()
         scope.launch {
             loading = true; error = null
-            try { results = ArchiveApi.search(q) } catch (e: Exception) {
+            try { results = ArchiveApi.search(q, openOnly) } catch (e: Exception) {
                 results = null; error = "Couldn't reach the music library. Check your internet connection and try again."
             }
             loading = false
@@ -98,11 +100,18 @@ fun DiscoverScreen(nav: Nav, initialQuery: String) {
             if (query.isNotEmpty()) Icon(Icons.Rounded.Close, "Clear", tint = Color.Black,
                 modifier = Modifier.clickable { query = ""; results = null; error = null })
         }
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Free licence only", openOnly) { openOnly = true; if (query.isNotBlank()) search(query) }
+            Chip("All Internet Archive", !openOnly) { openOnly = false; if (query.isNotBlank()) search(query) }
+        }
         Text(
-            "Only Creative Commons / public-domain music from the Internet Archive, so it is legal to download and keep.",
-            color = MColors.Secondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+            if (openOnly) "Creative Commons / public-domain music only, so it is legal to download and keep."
+            else "Everything on the Internet Archive. Licences vary, so only keep music you are allowed to have.",
+            color = MColors.Secondary, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
         )
+        Spacer(Modifier.height(6.dp))
 
+        val res = results
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MColors.Green)
@@ -116,7 +125,7 @@ fun DiscoverScreen(nav: Nav, initialQuery: String) {
                     Text("Try again", fontWeight = FontWeight.Bold)
                 }
             }
-            results == null -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
+            res == null -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
                 item { Text("Browse genres", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 12.dp)) }
                 items(genres.chunked(2)) { row ->
                     Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -130,13 +139,13 @@ fun DiscoverScreen(nav: Nav, initialQuery: String) {
                     }
                 }
             }
-            results!!.isEmpty() -> Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            res.isEmpty() -> Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("No free music found for \"$query\"", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text("Try a genre like jazz, piano or ambient.", color = MColors.Secondary, textAlign = TextAlign.Center)
             }
             else -> LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                items(results!!, key = { it.id }) { item ->
+                items(res, key = { it.id }) { item ->
                     Row(
                         Modifier.fillMaxWidth().clickable { nav.onlineItem(item.id) }.padding(horizontal = 16.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -166,7 +175,7 @@ fun OnlineItemScreen(nav: Nav, id: String) {
     val context = LocalContext.current
     var tracks by remember { mutableStateOf<List<OnlineTrack>?>(null) }
     var failed by remember { mutableStateOf(false) }
-    val queued by Downloader.queued.collectAsStateWithLifecycle()
+    val dl by Downloader.states.collectAsStateWithLifecycle()
     val state by PlayerConnection.state.collectAsStateWithLifecycle()
     val title = item?.title ?: id
     val creator = item?.creator ?: ""
@@ -194,7 +203,15 @@ fun OnlineItemScreen(nav: Nav, id: String) {
             item {
                 val list = tracks
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (list == null) "Loading…" else songCount(list.size), color = MColors.Secondary, modifier = Modifier.weight(1f))
+                    val started = list.orEmpty().count { dl.containsKey(it.url) }
+                    val finished = list.orEmpty().count { dl[it.url]?.done == true }
+                    Text(
+                        when {
+                            list == null -> "Loading…"
+                            started > 0 -> "${songCount(list.size)} • $finished/$started downloaded"
+                            else -> songCount(list.size)
+                        }, color = MColors.Secondary, modifier = Modifier.weight(1f)
+                    )
                     if (!list.isNullOrEmpty()) {
                         OutlinedButton(onClick = {
                             list.forEach { Downloader.enqueue(context, it) }
@@ -230,7 +247,16 @@ fun OnlineItemScreen(nav: Nav, id: String) {
                     }
                     Column(Modifier.weight(1f)) {
                         Text(t.title, color = if (isCurrent) MColors.Green else Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
+                        val stx = dl[t.url]
+                        if (stx != null) Text(
+                            when {
+                                stx.done -> "Downloaded ✓ saved in Music/Melody"
+                                stx.failed -> "Download failed. Tap to retry"
+                                stx.percent >= 0 -> "Downloading… ${stx.percent}%"
+                                else -> "Starting download…"
+                            },
+                            color = if (stx.failed) Color(0xFFFF6B6B) else MColors.Green, fontSize = 13.sp
+                        ) else Text(
                             buildString {
                                 if (t.durationMs > 0) append(formatTime(t.durationMs))
                                 if (t.sizeBytes > 0) { if (isNotEmpty()) append(" • "); append("%.1f MB".format(t.sizeBytes / 1048576.0)) }
@@ -238,12 +264,21 @@ fun OnlineItemScreen(nav: Nav, id: String) {
                             color = MColors.Secondary, fontSize = 13.sp
                         )
                     }
-                    val done = t.url in queued
-                    IconButton(onClick = {
-                        if (!done) { Downloader.enqueue(context, t); toast(context, "Downloading… saved to Music/Melody") }
-                    }) {
-                        Icon(if (done) Icons.Rounded.CheckCircle else Icons.Rounded.Download, "Download",
-                            tint = if (done) MColors.Green else Color.White)
+                    val st = dl[t.url]
+                    Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape).clickable {
+                        if (st == null || st.failed) { Downloader.enqueue(context, t); toast(context, "Downloading… saved to Music/Melody") }
+                    }, contentAlignment = Alignment.Center) {
+                        when {
+                            st == null -> Icon(Icons.Rounded.Download, "Download", tint = Color.White)
+                            st.done -> Icon(Icons.Rounded.CheckCircle, "Downloaded", tint = MColors.Green)
+                            st.failed -> Icon(Icons.Rounded.ErrorOutline, "Retry", tint = Color(0xFFFF6B6B))
+                            st.percent < 0 -> CircularProgressIndicator(color = MColors.Green, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                            else -> {
+                                CircularProgressIndicator(progress = { st.percent / 100f }, color = MColors.Green,
+                                    trackColor = Color.White.copy(alpha = 0.2f), strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                                Text("${st.percent}", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
